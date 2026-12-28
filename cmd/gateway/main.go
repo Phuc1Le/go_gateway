@@ -7,16 +7,9 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"time"
 )
-
-type RouteConfig struct {
-	Name     string
-	Path     string
-	Upstream string
-	Timeout  time.Duration
-	Limit    int
-}
 
 func makeProxy(address string) *httputil.ReverseProxy {
 	target, err := url.Parse(address)
@@ -50,9 +43,13 @@ func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Han
 		default:
 			log.Fatalf("unknown policy: %s", policy)
 		}
-		mux.HandleFunc(route.Path, func(w http.ResponseWriter, r *http.Request) {
+		handle := func(w http.ResponseWriter, r *http.Request) {
 			forward(w, r, permits, proxy, route.Timeout)
-		})
+		}
+		mux.HandleFunc(route.Path, handle)
+		if route.Path != "/" {
+			mux.HandleFunc(route.Path+"/", handle)
+		}
 	}
 	return mux
 }
@@ -89,25 +86,18 @@ func forward(
 }
 
 func main() {
-	policy := flag.String("policy", "isolated", "Admission policy: shared, isolated or unlimited")
-	sharedLimit := flag.Int("shared-limit", 2, "Shared concurrency limit")
-	accountLimit := flag.Int("account-limit", 1, "Account concurrency limit")
-	reportLimit := flag.Int("report-limit", 1, "Report concurrency limit")
-	timeout := flag.Duration("timeout", 10*time.Second, "Forwarding deadline")
-	listenAddr := flag.String("listen", "127.0.0.1:8080", "Gateway listening address")
-	accountURL := flag.String("account-url", "http://127.0.0.1:8081", "Account backend URL")
-	reportURL := flag.String("report-url", "http://127.0.0.1:8082", "Report backend URL")
-	flag.Parse()
-
-	routes := []RouteConfig{
-		{Name: "accounts", Path: "/accounts", Upstream: *accountURL, Timeout: *timeout, Limit: *accountLimit},
-		{Name: "reports", Path: "/reports", Upstream: *reportURL, Timeout: *timeout, Limit: *reportLimit},
+	cfg, err := parseConfig(os.Args[1:])
+	if err == flag.ErrHelp {
+		return
 	}
-	handler := buildHandler(routes, *policy, *sharedLimit)
-	log.Printf("event=startup policy=%s shared_limit=%d", *policy, *sharedLimit)
-	for _, route := range routes {
+	if err != nil {
+		log.Fatal(err)
+	}
+	handler := buildHandler(cfg.Routes, cfg.Policy, cfg.SharedLimit)
+	log.Printf("event=startup policy=%s shared_limit=%d", cfg.Policy, cfg.SharedLimit)
+	for _, route := range cfg.Routes {
 		log.Printf("event=route name=%s path=%s limit=%d timeout=%s", route.Name, route.Path, route.Limit, route.Timeout)
 	}
-	log.Printf("event=listening address=%s", *listenAddr)
-	log.Fatal(http.ListenAndServe(*listenAddr, handler))
+	log.Printf("event=listening address=%s", cfg.Listen)
+	log.Fatal(http.ListenAndServe(cfg.Listen, handler))
 }

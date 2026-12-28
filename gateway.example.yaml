@@ -1,0 +1,22 @@
+# Run go run ./cmd/accounts and go run ./cmd/reports in separate terminals.
+# Start the gateway with go run ./cmd/gateway -config gateway.example.yaml
+# Only -listen may override this file. Without -config the legacy defaults match this example.
+listen: "127.0.0.1:8080"
+# For shared, add a positive shared_limit here. For unlimited, omit limits.
+# For isolated, each route needs a positive limit.
+policy: isolated
+# Add a backend by copying a route with a unique name and path, then restart.
+# The longest segment prefix wins. Use literal paths without a trailing slash except for /.
+# The proxy forwards the full path and query and sets Host to the upstream host.
+# It strips Forwarded and X-Forwarded-For, -Host and -Proto without adding replacements.
+routes:
+  - name: accounts
+    path: /accounts
+    upstream: http://127.0.0.1:8081
+    timeout: 10s
+    limit: 1
+  - name: reports
+    path: /reports
+    upstream: http://127.0.0.1:8082
+    timeout: 10s
+    limit: 1
