@@ -26,25 +26,25 @@ func makeProxy(address string) *httputil.ReverseProxy {
 
 func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Handler {
 	mux := http.NewServeMux()
-	var shared chan struct{}
+	var shared Limiter
 	if policy == "shared" {
-		shared = make(chan struct{}, sharedLimit)
+		shared = NewChannelLimiter(sharedLimit)
 	}
 	for _, route := range routes {
 		proxy := makeProxy(route.Upstream)
-		var permits chan struct{}
+		var limiter Limiter
 		switch policy {
 		case "shared":
-			permits = shared
+			limiter = shared
 		case "isolated":
-			permits = make(chan struct{}, route.Limit)
+			limiter = NewChannelLimiter(route.Limit)
 		case "unlimited":
-			permits = nil
+			limiter = nil
 		default:
 			log.Fatalf("unknown policy: %s", policy)
 		}
 		handle := func(w http.ResponseWriter, r *http.Request) {
-			forward(w, r, permits, proxy, route.Timeout)
+			forward(w, r, limiter, proxy, route.Timeout)
 		}
 		mux.HandleFunc(route.Path, handle)
 		if route.Path != "/" {
@@ -57,24 +57,26 @@ func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Han
 func forward(
 	w http.ResponseWriter,
 	r *http.Request,
-	permits chan struct{},
+	limiter Limiter,
 	proxy *httputil.ReverseProxy,
 	timeout time.Duration,
 ) {
 	log.Printf("client=%s route=%s event=arrived", r.RemoteAddr, r.URL.Path)
-	if permits != nil {
-		select {
-		case permits <- struct{}{}:
-			log.Printf("client=%s route=%s event=admitted", r.RemoteAddr, r.URL.Path)
-		default:
+	if limiter != nil {
+		release, ok := limiter.TryAcquire()
+		if !ok {
 			log.Printf("client=%s route=%s event=rejected", r.RemoteAddr, r.URL.Path)
 			w.Header().Set("X-Rejected-By", "gateway")
 			http.Error(w, "Server overloaded", http.StatusServiceUnavailable)
 			return
 		}
+		log.Printf("client=%s route=%s event=admitted",
+			r.RemoteAddr, r.URL.Path)
+
 		defer func() {
-			<-permits
-			log.Printf("client=%s route=%s event=released", r.RemoteAddr, r.URL.Path)
+			release()
+			log.Printf("client=%s route=%s event=released",
+				r.RemoteAddr, r.URL.Path)
 		}()
 	}
 	// Permit already acquired.
