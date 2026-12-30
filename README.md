@@ -20,6 +20,8 @@ At startup, the gateway validates the configuration and registers one `httputil.
 
 **Forwarding.** The gateway preserves the full path and query, sets `Host` to the upstream host and strips incoming `Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` headers. Client cancellation propagates upstream. A backend that ignores cancellation can continue working.
 
+**Measurements.** Logs show active proxy calls per route at admission and completion. Each outcome includes the HTTP status and elapsed microseconds from handler entry. A relayed error has outcome `backend`. Local rejections, deadlines, client cancellations, transport errors and interrupted copies are recorded separately.
+
 ## Repository structure
 
 | Path | Purpose |
@@ -33,7 +35,11 @@ At startup, the gateway validates the configuration and registers one `httputil.
 
 ## Setup
 
-Install Go 1.27.5 or later. From the repository root, run each command in a separate PowerShell terminal.
+The optional top-level YAML setting `request_logging: false` suppresses per-request event logs while retaining occupancy tracking and startup/shutdown messages. Logging defaults to enabled.
+
+**Docker Compose.** From the repository root run `docker compose up --build -d`. Only the gateway publishes a port, bound to loopback. Check both routes below, then run `docker compose down`.
+
+**Native Go.** Alternatively, install Go 1.27.5 or later and run each command in a separate PowerShell terminal.
 
 ```powershell
 go run ./cmd/accounts
@@ -41,7 +47,7 @@ go run ./cmd/reports
 go run ./cmd/gateway -config gateway.example.yaml
 ```
 
-In a fourth terminal, check both routes.
+Check both routes once the services are listening.
 
 ```powershell
 curl.exe -i http://127.0.0.1:8080/accounts
@@ -52,7 +58,17 @@ Expect HTTP 200 from both. Accounts returns `Account retrieved` quickly. Reports
 
 **Try graceful shutdown.** Start another report and press Ctrl+C in the gateway terminal while it runs. The gateway stops accepting connections and lets active requests finish. After the longest configured route timeout plus one second (11 seconds in the example), it closes any remaining connections.
 
-**Add a backend.** Copy a route in the YAML file, give it a unique name and path, set its upstream origin, and restart the gateway. Only `-listen` can override the file.
+**Docker shutdown.** Docker's timer and the gateway's timer run concurrently when Docker sends SIGTERM. Keep the gateway's `stop_grace_period` in `compose.yaml` longer than the longest route timeout in `gateway.compose.yaml` plus one second. The example allows 15 seconds for an 11-second drain. If you increase a route timeout to 30 seconds, use 35 seconds to keep the same four-second margin. Docker can force the process to exit when its timer expires.
+
+**Add a backend.** For a separate app serving `/users` on port 9000, copy this entry under `routes` in the native example and restart the gateway. The app receives the full path. Only `-listen` can override the file. In Compose, edit `gateway.compose.yaml` and use an origin reachable from the gateway container.
+
+```yaml
+  - name: users
+    path: /users
+    upstream: http://127.0.0.1:9000
+    timeout: 5s
+    limit: 2
+```
 
 **Run the tests.** The gateway tests start their own local servers. The second command also enables Go's race detector.
 
@@ -62,3 +78,37 @@ go test -race ./cmd/gateway -count=1 -timeout=60s
 ```
 
 On Windows, if GCC cannot find `ld` but `ld.bfd.exe` is installed, add `-ldflags="-extldflags=-fuse-ld=bfd"` after `-race`.
+
+## Reproduce the benchmarks
+
+Use Windows PowerShell from the repository root with Go and Grafana k6 on PATH. Reference runs used Go 1.27.5 and k6 2.4.0 on Windows amd64. Leave loopback ports 18780–18782 free. The scripts build and start their own services, stop them on exit and print the output directory under `bench-results/`. Run one command at a time on an otherwise idle machine.
+
+### Gateway overhead
+
+```powershell
+.\tests\load\ping.ps1 -Smoke
+.\tests\load\ping.ps1 -WithoutPool
+.\tests\load\ping.ps1
+```
+
+The smoke test checks all three paths. Each full run takes about 15 minutes. Compare `summary.csv` at matching VU counts and modes. Both builds reuse TCP connections. The first full run disables response buffer reuse through a temporary Go build overlay. The second uses the shared 32 KiB buffer pool.
+
+Each build tests an empty HTTP 200 response directly and through unlimited and isolated gateways at 1, 10, 50 and 100 virtual users. Each user waits for a response before sending again. Each trial has a 5 s warm-up and 30 s of measurements. Any failed request stops the run. See [measurement details](tests/load/PING.md).
+
+At 100 virtual users with isolated admission, mean latency fell from 6.47 to 4.98 ms and throughput rose from 15,162 to 19,392 requests/s. The [baseline](tests/load/results/unpooled.csv) uses the first two of three rounds to match the [pooled run](tests/load/results/pooled.csv). Direct throughput also varied by 13%, so the measured difference cannot be attributed entirely to pooling.
+
+### Admission under overload
+
+```powershell
+.\tests\load\bench.ps1 -MixedOnly -Rounds 1
+```
+
+Each policy receives 10 account requests/s and 2 report requests/s for 30 s. Accounts take 20 ms. Reports take 5 s with two workers and two waiting slots. Shared allows three requests across routes. Isolated reserves one slot for accounts and two for reports.
+
+| Policy | Accounts successful within 500 ms | Reports successful | Report 503s (gateway / backend) | Report deadlines |
+| --- | ---: | ---: | ---: | ---: |
+| Unlimited | 300/300 (100%) | 9/60 | 0 / 46 | 5 |
+| Shared | 225/301 (74.8%) | 12/61 | 49 / 0 | 0 |
+| Isolated | 294/301 (97.7%) | 12/60 | 48 / 0 | 0 |
+
+In `summary.csv`, divide `within500ms` by all account `attempts`, including rejections. The [reference run](tests/load/results/mixed.csv) had no dropped arrivals. These are single-machine observations from one trial per policy. Expect variation between runs.

@@ -94,3 +94,7 @@ func TestBuildHandlerPolicies(t *testing.T) {
 		})
 	}
 }
+
+func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Handler {
+	return Config{Routes: routes, Policy: policy, SharedLimit: sharedLimit, RequestLogging: true}.handler()
+}

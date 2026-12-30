@@ -10,30 +10,44 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 )
 
-func makeProxy(address string) *httputil.ReverseProxy {
+func newTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+
+	transport.MaxIdleConns = 500
+	transport.MaxIdleConnsPerHost = 250
+
+	return transport
+}
+func makeProxy(address string, transport http.RoundTripper) *httputil.ReverseProxy {
 	target, err := url.Parse(address)
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	return &httputil.ReverseProxy{
+		Transport: transport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(target)
 		},
 	}
 }
 
-func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Handler {
+func (cfg Config) handler() http.Handler {
+	routes, policy, sharedLimit := cfg.Routes, cfg.Policy, cfg.SharedLimit
 	mux := http.NewServeMux()
+	transport := newTransport()
+	buffers := newBufferPool()
 	var shared Limiter
 	if policy == "shared" {
 		shared = NewChannelLimiter(sharedLimit)
 	}
 	for _, route := range routes {
-		proxy := makeProxy(route.Upstream)
+		proxy := makeProxy(route.Upstream, transport)
+		proxy.BufferPool = buffers
 		var limiter Limiter
 		switch policy {
 		case "shared":
@@ -45,8 +59,9 @@ func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Han
 		default:
 			log.Fatalf("unknown policy: %s", policy)
 		}
+		metrics := &routeMetrics{name: route.Name, quiet: !cfg.RequestLogging}
 		handle := func(w http.ResponseWriter, r *http.Request) {
-			forward(w, r, limiter, proxy, route.Timeout)
+			metrics.forward(w, r, limiter, proxy, route.Timeout)
 		}
 		mux.HandleFunc(route.Path, handle)
 		if route.Path != "/" {
@@ -56,37 +71,29 @@ func buildHandler(routes []RouteConfig, policy string, sharedLimit int) http.Han
 	return mux
 }
 
-func forward(
+func (m *routeMetrics) forward(
 	w http.ResponseWriter,
 	r *http.Request,
 	limiter Limiter,
 	proxy *httputil.ReverseProxy,
 	timeout time.Duration,
 ) {
-	log.Printf("client=%s route=%s event=arrived", r.RemoteAddr, r.URL.Path)
+	started := time.Now()
 	if limiter != nil {
 		release, ok := limiter.TryAcquire()
 		if !ok {
-			log.Printf("client=%s route=%s event=rejected", r.RemoteAddr, r.URL.Path)
+			m.record("rejected", 503, started)
 			w.Header().Set("X-Rejected-By", "gateway")
 			http.Error(w, "Server overloaded", http.StatusServiceUnavailable)
 			return
 		}
-		log.Printf("client=%s route=%s event=admitted",
-			r.RemoteAddr, r.URL.Path)
-
-		defer func() {
-			release()
-			log.Printf("client=%s route=%s event=released",
-				r.RemoteAddr, r.URL.Path)
-		}()
+		defer release()
 	}
-	// Permit already acquired.
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
 	requestWithDeadline := r.WithContext(ctx)
-	proxy.ServeHTTP(w, requestWithDeadline)
+	m.serve(w, requestWithDeadline, proxy, started)
 }
 
 func main() {
@@ -97,7 +104,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	handler := buildHandler(cfg.Routes, cfg.Policy, cfg.SharedLimit)
+	handler := cfg.handler()
 	log.Printf("event=startup policy=%s shared_limit=%d", cfg.Policy, cfg.SharedLimit)
 	for _, route := range cfg.Routes {
 		log.Printf("event=route name=%s path=%s limit=%d timeout=%s", route.Name, route.Path, route.Limit, route.Timeout)
@@ -108,7 +115,7 @@ func main() {
 		Handler: handler,
 	}
 	interrupt := make(chan os.Signal, 1)
-	signal.Notify(interrupt, os.Interrupt)
+	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(interrupt)
 	serverErr := make(chan error, 1)
 	go func() {

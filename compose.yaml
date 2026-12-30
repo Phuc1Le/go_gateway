@@ -1,0 +1,20 @@
+services:
+  accounts:
+    build:
+      context: .
+      args: {SERVICE: accounts}
+    command: ["-listen", ":8081"]
+  reports:
+    build:
+      context: .
+      args: {SERVICE: reports}
+    command: ["-listen", ":8082"]
+  gateway:
+    build: .
+    depends_on: [accounts, reports]
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./gateway.compose.yaml:/gateway.yaml:ro
+    command: ["-config", "/gateway.yaml"]
+    stop_grace_period: 15s

@@ -13,7 +13,7 @@ import (
 
 func TestForwardUnreachableUpstream(t *testing.T) {
 	// Force a dial failure without relying on a port staying unused.
-	proxy := makeProxy("http://reports.invalid")
+	proxy := makeProxy("http://reports.invalid", newTransport())
 	proxy.Transport = &http.Transport{
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return nil, errors.New("upstream unreachable")
@@ -21,7 +21,7 @@ func TestForwardUnreachableUpstream(t *testing.T) {
 	}
 	limiter := NewResizableLimiter(1)
 	response := httptest.NewRecorder()
-	forward(response, httptest.NewRequest(http.MethodGet, "/reports", nil), limiter, proxy, 5*time.Second)
+	(&routeMetrics{}).forward(response, httptest.NewRequest(http.MethodGet, "/reports", nil), limiter, proxy, 5*time.Second)
 
 	// Transport failures use the proxy's 502, not our local overload response.
 	if response.Code != http.StatusBadGateway || response.Header().Get("X-Rejected-By") != "" {
@@ -55,7 +55,7 @@ func TestForwardHoldsPermitDuringBodyCopy(t *testing.T) {
 		checkAvailability(t, limiter, false)
 	}}
 	req := httptest.NewRequest(http.MethodGet, "/reports", nil)
-	forward(writer, req, limiter, makeProxy(backend.URL), 5*time.Second)
+	(&routeMetrics{}).forward(writer, req, limiter, makeProxy(backend.URL, newTransport()), 5*time.Second)
 	if response.Code != http.StatusOK || response.Body.String() != "report contents" {
 		t.Fatalf("got %d %q, want 200 and the complete report", response.Code, response.Body.String())
 	}

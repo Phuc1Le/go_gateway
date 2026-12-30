@@ -1,36 +1,39 @@
 package main
+
 import "fmt"
-type Limiter struct{
+
+type Limiter struct {
 	active int
-	limit int
+	limit  int
 }
+
 func (l *Limiter) tryAcquire() bool {
-    if l.active < l.limit{
+	if l.active < l.limit {
 		l.active++
 		return true
-	}else{
+	} else {
 		return false
 	}
 }
 
 func (l *Limiter) release() {
-    l.active--
+	l.active--
 }
 
 func (l *Limiter) available() int {
-    return l.limit - l.active
+	return l.limit - l.active
 }
 func main() {
-    reports := Limiter{limit: 3}
+	reports := Limiter{limit: 3}
 
-    fmt.Println(reports.tryAcquire())
-    fmt.Println(reports.tryAcquire())
-    fmt.Println(reports.tryAcquire())
-    fmt.Println(reports.tryAcquire())
+	fmt.Println(reports.tryAcquire())
+	fmt.Println(reports.tryAcquire())
+	fmt.Println(reports.tryAcquire())
+	fmt.Println(reports.tryAcquire())
 
-    reports.release()
+	reports.release()
 
-    fmt.Println(reports.available())
-    fmt.Println(reports.tryAcquire())
-    fmt.Println(reports.available())
+	fmt.Println(reports.available())
+	fmt.Println(reports.tryAcquire())
+	fmt.Println(reports.available())
 }

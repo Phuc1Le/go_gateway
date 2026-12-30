@@ -44,7 +44,7 @@ func TestForwardRejectsWhenFull(t *testing.T) {
 		nil,
 	)
 	response := httptest.NewRecorder()
-	forward(response, request, limiter, proxy, time.Second)
+	(&routeMetrics{}).forward(response, request, limiter, proxy, time.Second)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d; want %d",
 			response.Code, http.StatusServiceUnavailable)
@@ -73,12 +73,12 @@ func TestForwardSuccessReleasesPermit(t *testing.T) {
 	defer backend.Close()
 
 	limiter := NewChannelLimiter(1)
-	proxy := makeProxy(backend.URL)
+	proxy := makeProxy(backend.URL, newTransport())
 
 	request := httptest.NewRequest(http.MethodGet, "/accounts", nil)
 	response := httptest.NewRecorder()
 
-	forward(response, request, limiter, proxy, 2*time.Second)
+	(&routeMetrics{}).forward(response, request, limiter, proxy, 2*time.Second)
 
 	if response.Code != http.StatusCreated {
 		t.Errorf("status = %d; want 201", response.Code)
@@ -113,12 +113,12 @@ func TestForwardDeadlineCancelsBackendAndReleasesPermit(t *testing.T) {
 	defer close(stop)
 
 	limiter := NewChannelLimiter(1)
-	proxy := makeProxy(backend.URL)
+	proxy := makeProxy(backend.URL, newTransport())
 
 	request := httptest.NewRequest(http.MethodGet, "/reports", nil)
 	response := httptest.NewRecorder()
 
-	forward(response, request, limiter, proxy, time.Second)
+	(&routeMetrics{}).forward(response, request, limiter, proxy, time.Second)
 
 	select {
 	case <-started:
@@ -269,7 +269,7 @@ func TestForwardIsolatesAccountsFromReports(t *testing.T) {
 
 	accountLimiter := NewChannelLimiter(1)
 	reportLimiter := NewChannelLimiter(1)
-	proxy := makeProxy(backend.URL)
+	proxy := makeProxy(backend.URL, newTransport())
 
 	// Start report A concurrently. It will wait inside the backend.
 	reportAResponse := httptest.NewRecorder()
@@ -279,7 +279,7 @@ func TestForwardIsolatesAccountsFromReports(t *testing.T) {
 		defer close(reportADone)
 
 		request := httptest.NewRequest(http.MethodGet, "/reports", nil)
-		forward(reportAResponse, request, reportLimiter, proxy, 5*time.Second)
+		(&routeMetrics{}).forward(reportAResponse, request, reportLimiter, proxy, 5*time.Second)
 	}()
 
 	// Synchronize on an actual event, rather than sleeping and guessing.
@@ -293,7 +293,7 @@ func TestForwardIsolatesAccountsFromReports(t *testing.T) {
 	reportBResponse := httptest.NewRecorder()
 	reportBRequest := httptest.NewRequest(http.MethodGet, "/reports", nil)
 
-	forward(reportBResponse, reportBRequest, reportLimiter, proxy, time.Second)
+	(&routeMetrics{}).forward(reportBResponse, reportBRequest, reportLimiter, proxy, time.Second)
 
 	if reportBResponse.Code != http.StatusServiceUnavailable {
 		t.Fatalf("report B status = %d; want 503", reportBResponse.Code)
@@ -309,7 +309,7 @@ func TestForwardIsolatesAccountsFromReports(t *testing.T) {
 	accountResponse := httptest.NewRecorder()
 	accountRequest := httptest.NewRequest(http.MethodGet, "/accounts", nil)
 
-	forward(accountResponse, accountRequest, accountLimiter, proxy, time.Second)
+	(&routeMetrics{}).forward(accountResponse, accountRequest, accountLimiter, proxy, time.Second)
 
 	if accountResponse.Code != http.StatusOK {
 		t.Errorf("account status = %d; want 200", accountResponse.Code)

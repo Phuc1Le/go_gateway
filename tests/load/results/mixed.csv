@@ -1,0 +1,4 @@
+"mode","accountAttempts","onTime","account503","reports","reportAttempts","gateway503","backend503","deadlines","dropped"
+"unlimited","300","300","0","9","60","0","46","5","0"
+"shared","301","225","76","12","61","49","0","0","0"
+"isolated","301","294","7","12","60","48","0","0","0"

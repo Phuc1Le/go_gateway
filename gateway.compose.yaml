@@ -1,0 +1,13 @@
+listen: ":8080"
+policy: isolated
+routes:
+  - name: accounts
+    path: /accounts
+    upstream: http://accounts:8081
+    timeout: 10s
+    limit: 1
+  - name: reports
+    path: /reports
+    upstream: http://reports:8082
+    timeout: 10s
+    limit: 1

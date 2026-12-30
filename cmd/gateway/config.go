@@ -17,10 +17,11 @@ import (
 )
 
 type Config struct {
-	Listen      string        `yaml:"listen"`
-	Policy      string        `yaml:"policy"`
-	SharedLimit int           `yaml:"shared_limit"`
-	Routes      []RouteConfig `yaml:"routes"`
+	RequestLogging bool          `yaml:"request_logging"`
+	Listen         string        `yaml:"listen"`
+	Policy         string        `yaml:"policy"`
+	SharedLimit    int           `yaml:"shared_limit"`
+	Routes         []RouteConfig `yaml:"routes"`
 }
 
 type RouteConfig struct {
@@ -53,7 +54,7 @@ func parseConfig(args []string) (Config, error) {
 	// Visit reports only explicit flags, including values equal to their defaults.
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	var cfg Config
+	cfg := Config{RequestLogging: true}
 	if explicit["config"] {
 		for name := range explicit {
 			if name != "config" && name != "listen" {
@@ -77,7 +78,7 @@ func parseConfig(args []string) (Config, error) {
 			cfg.Listen = *listenAddr
 		}
 	} else {
-		cfg = Config{Listen: *listenAddr, Policy: *policy, SharedLimit: *sharedLimit, Routes: []RouteConfig{
+		cfg = Config{RequestLogging: true, Listen: *listenAddr, Policy: *policy, SharedLimit: *sharedLimit, Routes: []RouteConfig{
 			{Name: "accounts", Path: "/accounts", Upstream: *accountURL, Timeout: *timeout, Limit: *accountLimit},
 			{Name: "reports", Path: "/reports", Upstream: *reportURL, Timeout: *timeout, Limit: *reportLimit},
 		}}

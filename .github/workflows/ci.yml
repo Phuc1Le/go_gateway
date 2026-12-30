@@ -1,0 +1,25 @@
+name: Gateway checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Format, vet and test
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+          go vet ./...
+          go test -race ./... -count=1 -timeout=90s
+      - name: Smoke test the packaged gateway
+        run: |
+          trap 'docker compose down' EXIT
+          docker compose up --build -d
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 http://127.0.0.1:8080/accounts | grep -Fx 'Account retrieved'
+          curl -fsS --max-time 15 http://127.0.0.1:8080/reports | grep -Fx 'Report created'
