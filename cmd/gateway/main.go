@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
 	"time"
 )
 
@@ -101,5 +103,42 @@ func main() {
 		log.Printf("event=route name=%s path=%s limit=%d timeout=%s", route.Name, route.Path, route.Limit, route.Timeout)
 	}
 	log.Printf("event=listening address=%s", cfg.Listen)
-	log.Fatal(http.ListenAndServe(cfg.Listen, handler))
+	server := &http.Server{
+		Addr:    cfg.Listen,
+		Handler: handler,
+	}
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.ListenAndServe()
+	}()
+	select {
+	case err := <-serverErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server failed: %v", err)
+		}
+
+	case <-interrupt:
+		log.Println("event=shutdown_started")
+		var maxTimeout time.Duration
+		for _, route := range cfg.Routes {
+			maxTimeout = max(maxTimeout, route.Timeout)
+		}
+		shutdownTimeout := maxTimeout + time.Second
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			shutdownTimeout,
+		)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			log.Printf("graceful shutdown failed: %v", err)
+			if err := server.Close(); err != nil {
+				log.Printf("forced shutdown failed: %v", err)
+			}
+			return
+		}
+		log.Println("event=shutdown_completed")
+	}
 }

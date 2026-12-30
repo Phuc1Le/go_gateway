@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -135,6 +136,104 @@ func TestForwardDeadlineCancelsBackendAndReleasesPermit(t *testing.T) {
 	case <-canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("backend did not observe cancellation")
+	}
+}
+
+func TestClientCancellationReleasesPermit(t *testing.T) {
+	for _, cooperative := range []bool{true, false} {
+		name := "backend keeps working"
+		if cooperative {
+			name = "backend stops"
+		}
+		t.Run(name, func(t *testing.T) {
+			started := make(chan struct{})
+			stopped := make(chan struct{})
+			stop := make(chan struct{})
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Has("next") {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				defer close(stopped)
+				close(started)
+				if !cooperative {
+					<-stop // Simulate work that ignores the disconnected client.
+					return
+				}
+				select {
+				case <-r.Context().Done():
+				case <-stop:
+				}
+			}))
+			defer backend.Close()
+
+			// Observe the gateway handler returning separately from the client disconnecting.
+			finished := make(chan struct{})
+			handler := buildHandler([]RouteConfig{{
+				Name: "reports", Path: "/reports", Upstream: backend.URL, Limit: 1, Timeout: 30 * time.Second,
+			}}, "isolated", 0)
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !r.URL.Query().Has("next") {
+					defer close(finished)
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			defer gateway.Close()
+			defer close(stop) // Unblock the backend before either server shuts down.
+
+			client := gateway.Client()
+			client.Timeout = 5 * time.Second
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, gateway.URL+"/reports", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Cancel only once the first request holds the route's sole permit.
+			go func() {
+				select {
+				case <-started:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			resp, err := client.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				t.Fatal("expected the client request to be canceled")
+			}
+			if ctx.Err() != context.Canceled {
+				t.Fatalf("request failed before explicit cancellation: %v", err)
+			}
+			select {
+			case <-finished:
+			case <-time.After(3 * time.Second):
+				t.Fatal("gateway kept waiting after client cancellation")
+			}
+
+			// A new request must succeed even if the first backend handler is still running.
+			next, err := client.Get(gateway.URL + "/reports?next")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Body.Close()
+			if next.StatusCode != http.StatusNoContent {
+				t.Fatalf("next request got %d, want 204", next.StatusCode)
+			}
+			if cooperative {
+				select {
+				case <-stopped:
+				case <-time.After(3 * time.Second):
+					t.Fatal("backend did not observe cancellation")
+				}
+			} else {
+				select {
+				case <-stopped:
+					t.Fatal("expected original backend work to still be running")
+				default:
+				}
+			}
+		})
 	}
 }
 
