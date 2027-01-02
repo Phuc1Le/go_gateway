@@ -79,6 +79,7 @@ func (m *routeMetrics) forward(
 	timeout time.Duration,
 ) {
 	started := time.Now()
+	m.collector.RecordAttempt()
 	if limiter != nil {
 		release, ok := limiter.TryAcquire()
 		if !ok {

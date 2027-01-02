@@ -31,7 +31,7 @@ func TestRouteMeasurements(t *testing.T) {
 
 	m := &routeMetrics{name: "reports"}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if m.active.Load() != 1 {
+		if m.collector.Active() != 1 {
 			t.Error("expected one active proxy operation")
 		}
 		// A relayed 502 must never be counted as a deadline or dial failure.
@@ -46,7 +46,7 @@ func TestRouteMeasurements(t *testing.T) {
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/reports/42", nil)
 		m.forward(httptest.NewRecorder(), req, limiter, proxy, timeout)
 		if !strings.Contains(logs.String(), "route=\"reports\" outcome="+want+" active=0 elapsed_us=") ||
-			strings.Count(logs.String(), "outcome=") != 1 || m.active.Load() != 0 {
+			strings.Count(logs.String(), "outcome=") != 1 || m.collector.Active() != 0 {
 			t.Fatalf("expected %s and no active work, got %s", want, logs.String())
 		}
 	}
@@ -78,14 +78,14 @@ func TestRequestLoggingSwitch(t *testing.T) {
 	// Disabling logs must not suppress either half of occupancy accounting.
 	m := &routeMetrics{quiet: true}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if m.active.Load() != 1 {
+		if m.collector.Active() != 1 {
 			t.Error("missing active request")
 		}
 	}))
 	defer backend.Close()
 	req := httptest.NewRequest(http.MethodGet, "/reports", nil)
 	m.forward(httptest.NewRecorder(), req, nil, makeProxy(backend.URL, newTransport()), time.Second)
-	if m.active.Load() != 0 {
+	if m.collector.Active() != 0 {
 		t.Fatal("leaked occupancy")
 	}
 	data := strings.Replace(sample, "https://localhost:8082", backend.URL, 1) + "request_logging: false\n"
@@ -101,5 +101,27 @@ func TestRequestLoggingSwitch(t *testing.T) {
 	cfg.handler().ServeHTTP(response, req)
 	if response.Code != 204 || logs.Len() != 0 {
 		t.Fatalf("status=%d logs=%q", response.Code, logs.String())
+	}
+}
+
+// A request spanning a reset contributes to the peak in both windows.
+func TestWindowPeakAcrossReset(t *testing.T) {
+	var c WindowCollector
+	c.RecordAdmission()
+	c.RecordAdmission()
+	c.RecordCompletion()
+	if got := c.SnapshotAndReset().PeakActive; got != 2 {
+		t.Fatalf("first peak = %d, want 2", got)
+	}
+	if got := c.Active(); got != 1 {
+		t.Fatalf("active after reset = %d, want 1", got)
+	}
+	// No new admissions occur in this window.
+	c.RecordCompletion()
+	if got := c.SnapshotAndReset().PeakActive; got != 1 {
+		t.Fatalf("carried peak = %d, want 1", got)
+	}
+	if got := c.SnapshotAndReset().PeakActive; got != 0 {
+		t.Fatalf("idle peak = %d, want 0", got)
 	}
 }

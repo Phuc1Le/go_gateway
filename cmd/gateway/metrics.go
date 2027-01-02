@@ -5,26 +5,27 @@ import (
 	"log"
 	"net/http"
 	"net/http/httputil"
-	"sync/atomic"
 	"time"
 )
 
 // One counter per configured route, even when admission is shared or bypassed.
 type routeMetrics struct {
-	quiet  bool
-	name   string
-	active atomic.Int64
+	quiet     bool
+	name      string
+	collector WindowCollector
 }
 
 func (m *routeMetrics) record(outcome string, status int, started time.Time) {
+	elapsed := time.Since(started)
+	m.collector.RecordOutcome(outcome, status, elapsed)
 	if m.quiet {
 		return
 	}
-	log.Printf("route=%q outcome=%s status=%d active=%d elapsed_us=%d", m.name, outcome, status, m.active.Load(), time.Since(started).Microseconds())
+	log.Printf("route=%q outcome=%s status=%d active=%d elapsed_us=%d", m.name, outcome, status, m.collector.Active(), time.Since(started).Microseconds())
 }
 
 func (m *routeMetrics) serve(w http.ResponseWriter, r *http.Request, proxy *httputil.ReverseProxy, started time.Time) {
-	active := m.active.Add(1)
+	active := m.collector.RecordAdmission()
 	if !m.quiet {
 		log.Printf("route=%q event=admitted active=%d", m.name, active)
 	}
@@ -42,7 +43,7 @@ func (m *routeMetrics) serve(w http.ResponseWriter, r *http.Request, proxy *http
 		w.WriteHeader(status)
 	}
 	defer func() {
-		m.active.Add(-1)
+		m.collector.RecordCompletion()
 		switch r.Context().Err() {
 		case context.DeadlineExceeded:
 			outcome = "deadline"
